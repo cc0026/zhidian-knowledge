@@ -347,6 +347,7 @@ body { font-size: var(--type-body); }
   min-height: 0;
   max-height: 100%;
   overflow: auto;
+  touch-action: pan-y;
   margin: auto 0;
   padding: 18px 0 18px 12px;
   color: #4e594c;
@@ -1262,7 +1263,7 @@ body { font-size: var(--type-body); }
   .flashcard-shell .flashcard-front h2 { transform: translateY(-18px); }
   .card-more-button { flex-basis: 40px; width: 40px; height: 40px; }
 }
-#detail-flashcard { touch-action: pan-y; }
+#detail-flashcard { cursor: pointer; touch-action: pan-y; }
 .flashcard-shell .detail-card-actions .text-button {
   border: 1px solid #e1e5dc;
   border-radius: 7px;

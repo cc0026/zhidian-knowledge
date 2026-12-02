@@ -796,6 +796,13 @@
       button.setAttribute('aria-pressed', String(selected));
     });
   }
+  const detailFlashcard = $('#detail-flashcard');
+  function setFlashcardFace(face) {
+    const showingFront = face === 'front';
+    $('#flashcard-front-face').hidden = !showingFront;
+    $('#flashcard-back-face').hidden = showingFront;
+    detailFlashcard.dataset.face = face;
+  }
   function openDetail(id) {
     const card = cards.find(item => item.id === id);
     if (!card) return;
@@ -811,11 +818,10 @@
       answer.innerHTML = renderMarkdownAnswer(card.back);
       renderAnswerMath(answer);
     }).catch(error => console.info(error.message));
-    $('#flashcard-front-face').hidden = false;
-    $('#flashcard-back-face').hidden = true;
-    $('#detail-flashcard').dataset.face = 'front';
+    setFlashcardFace('front');
     renderConnections(card);
     openModal($('#detail-modal'));
+    $('#flip-card').focus({ preventScroll: true });
   }
   function getCardNavigationList() {
     if (view === 'roam') return roamHistory.map(id => cards.find(card => card.id === id)).filter(Boolean);
@@ -871,33 +877,40 @@
     openRandomCard();
   }
   $('#roam-random-card').addEventListener('click', () => cards.length ? openRandomCard() : openEditor());
+  const cardControlSelector = 'button, a, input, textarea, select, label, summary, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"])';
   let cardSwipeStart = null;
-  $('#detail-flashcard').addEventListener('pointerdown', event => {
-    if (event.pointerType !== 'touch' || event.target.closest('button,a,input,textarea,select,[contenteditable="true"]')) return;
-    cardSwipeStart = { x: event.clientX, y: event.clientY };
+  let cardSwiped = false;
+  detailFlashcard.addEventListener('pointerdown', event => {
+    if (!event.isPrimary) return;
+    cardSwiped = false;
+    cardSwipeStart = event.pointerType === 'touch' && !event.target.closest(cardControlSelector)
+      ? { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
+      : null;
   });
-  $('#detail-flashcard').addEventListener('pointerup', event => {
-    if (event.pointerType !== 'touch' || !cardSwipeStart) return;
+  detailFlashcard.addEventListener('pointerup', event => {
+    if (event.pointerId !== cardSwipeStart?.pointerId) return;
     const deltaX = event.clientX - cardSwipeStart.x;
     const deltaY = event.clientY - cardSwipeStart.y;
     cardSwipeStart = null;
     if (Math.abs(deltaX) < 55 || Math.abs(deltaX) < Math.abs(deltaY) * 1.25) return;
-    event.preventDefault();
+    cardSwiped = true;
     if (deltaX < 0) showNextCard();
     else showPreviousCard();
   });
-  $('#detail-flashcard').addEventListener('pointercancel', () => { cardSwipeStart = null; });
-  $('#flip-card').addEventListener('click', () => {
-    $('#flashcard-front-face').hidden = true;
-    $('#flashcard-back-face').hidden = false;
-    $('#detail-flashcard').dataset.face = 'back';
-    $('#flip-card-back').focus();
+  detailFlashcard.addEventListener('pointercancel', event => {
+    if (event.pointerId === cardSwipeStart?.pointerId) cardSwipeStart = null;
   });
-  $('#flip-card-back').addEventListener('click', () => {
-    $('#flashcard-back-face').hidden = true;
-    $('#flashcard-front-face').hidden = false;
-    $('#detail-flashcard').dataset.face = 'front';
-    $('#flip-card').focus();
+  detailFlashcard.addEventListener('click', event => {
+    // A touch swipe can still be followed by a click on the card.
+    if (cardSwiped && event.detail > 0) return;
+    if (!event.target.closest('#flip-card, #flip-card-back')) {
+      if (event.target.closest(cardControlSelector)) return;
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(detailFlashcard)) return;
+    }
+    const showingFront = detailFlashcard.dataset.face === 'front';
+    setFlashcardFace(showingFront ? 'back' : 'front');
+    $(showingFront ? '#flip-card-back' : '#flip-card').focus({ preventScroll: true });
   });
   function openEditor(id = null) {
     editorCardId = id;

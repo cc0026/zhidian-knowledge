@@ -49,6 +49,24 @@
   gap: 2px;
 }
 
+.tag-section-heading { position: relative; }
+.tag-section-heading.show-tag-root-drop { position: sticky; top: 4px; z-index: 1; }
+.tag-root-drop {
+  position: absolute;
+  inset: -4px 0;
+  display: grid;
+  place-items: center;
+  border: 1px dashed #829c7b;
+  border-radius: 6px;
+  background: #f3f7ef;
+  color: #4c6447;
+  font-size: 12px;
+  letter-spacing: 0;
+}
+.tag-root-drop.tag-drop-target { border-style: solid; background: #dceadc; }
+
+.sidebar { overflow-y: auto; }
+
 .tag-row-line {
   display: flex;
   align-items: center;
@@ -83,6 +101,7 @@
   flex: 1;
   min-width: 0;
   font-size: 14px;
+  user-select: none;
 }
 
 .tag-row .tag-label {
@@ -97,6 +116,26 @@
   font-size: 14px;
   text-align: center;
 }
+
+.tag-move-handle {
+  flex: 0 0 30px;
+  min-height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #6c7869;
+  font-size: 17px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.tag-move-handle:hover, .tag-move-handle:focus-visible { background: #e6e6dd; }
+.tag-drag-source { opacity: .55; }
+.tag-drop-target .tag-row { background: #dceadc; outline: 1px solid #829c7b; outline-offset: -1px; }
+.tag-move-path { margin: 0 0 14px; color: #526b50; overflow-wrap: anywhere; }
+.tag-move-footer { justify-content: flex-end; }
 
 .flashcard {
   position: relative;
@@ -157,30 +196,6 @@
   font-size: 14px;
   line-height: 1.9;
   white-space: pre-wrap;
-}
-
-.flip-card-button {
-  align-self: flex-end;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border: 1px solid #e3e7dc;
-  border-radius: 6px;
-  background: #f7f8f3;
-  color: #61785d;
-  font-size: 10px;
-  transition: background .15s, border-color .15s, transform .15s;
-}
-
-.flip-card-button:hover {
-  border-color: #bdcbb5;
-  background: #edf2e9;
-  transform: translateY(-1px);
-}
-
-.flip-card-button span:last-child {
-  font-size: 14px;
 }
 
 @keyframes card-face-in {
@@ -261,8 +276,7 @@ body { font-size: var(--type-body); }
 .add-tag-link span,
 .sidebar-action span,
 .overview-icon,
-.connection-glyph,
-.flip-card-button span:last-child { font-size: 16px; }
+.connection-glyph { font-size: 16px; }
 .icon-button.tiny { font-size: 14px; }
 .icon-button { font-size: 20px; }
 .tag-expand { font-size: 16px; }
@@ -294,8 +308,7 @@ body { font-size: var(--type-body); }
 .no-connection-copy,
 .mastery-select-label select,
 .text-button,
-.toast,
-.flip-card-button { font-size: var(--type-small); }
+.toast { font-size: var(--type-small); }
 .search-icon { font-size: 20px; }
 .search-box kbd,
 .save-hint kbd { font-size: var(--type-meta); }
@@ -903,6 +916,7 @@ body { font-size: var(--type-body); }
 /* Card controls live on the card faces themselves. */
 .flashcard-shell { aspect-ratio: 3 / 4; }
 .flashcard-shell .flashcard { display: block; }
+.flashcard-face:focus-visible { outline: 2px solid #678969; outline-offset: -3px; }
 .flashcard-shell .flashcard-face-label {
   display: flex;
   align-items: center;
@@ -913,35 +927,43 @@ body { font-size: var(--type-body); }
 }
 .face-label-main { display: inline-flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
 .flashcard-shell .face-label-main .tag-pill { max-width: 125px; padding: 4px 8px; font-size: 10px; letter-spacing: 0; }
-.detail-card-actions { display: inline-flex; align-items: center; gap: 1px; flex: 0 0 auto; }
+.detail-card-actions { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .flashcard-shell .flashcard-face-label > .detail-card-actions { margin-left: auto; }
-.flashcard-shell .detail-card-actions .text-button { padding: 5px 5px; font-size: 10px; }
-.flashcard-shell .detail-card-actions .close-modal { width: 22px; height: 24px; margin: 0; font-size: 18px; }
-.flashcard-bottom-row { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
-.mastery-options {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  padding: 2px;
-  border: 1px solid #e5e6dc;
+.flashcard-shell .detail-card-actions .text-button {
+  min-height: 34px;
+  padding: 0 9px;
+  border: 1px solid #e1e5dc;
   border-radius: 7px;
-  background: #f7f7f2;
+  background: #f8f9f5;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.flashcard-shell .detail-card-actions .text-button:hover { background: #edf0e8; }
+.related-toggle { display: inline-flex; align-items: center; gap: 5px; }
+.flashcard-face-label .related-toggle .related-toggle-count { color: #768171; font: 12px var(--mono); }
+.flashcard-shell .detail-card-actions .close-modal { width: 22px; height: 24px; margin: 0; font-size: 18px; }
+.mastery-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  justify-items: center;
+  flex: 0 0 auto;
+  margin-bottom: clamp(10px, 3.5vw, 24px);
 }
 .mastery-option {
-  min-height: 27px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: #85897f;
-  font-size: 10px;
+  width: clamp(44px, 68%, 84px);
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid #b9c7b4;
+  border-radius: 50%;
+  background: #fffefa;
+  color: #596456;
+  font-size: 14px;
   white-space: nowrap;
 }
 .mastery-option:hover { color: #4b6348; background: #edf0e8; }
-.mastery-option.selected { background: #fffefa; color: #3e5d42; box-shadow: 0 1px 3px #25332016; font-weight: 600; }
+.mastery-option.selected { border-color: #6e8b68; background: #e8efe4; color: #3e5d42; font-weight: 600; }
 .mastery-option[data-mastery-option="fuzzy"].selected { color: #a86f49; }
 .mastery-option[data-mastery-option="known"].selected { color: #4f7956; }
-.flashcard-shell .flashcard-bottom-row .flip-card-button { align-self: auto; flex: 0 0 auto; padding: 7px 9px; font-size: 10px; }
 .flashcard-shell .flashcard-front h2 { margin: auto 0; }
 .flashcard-shell .flashcard-back { min-height: 0; }
 .flashcard-shell .flashcard-back .flashcard-answer-content { margin: auto 0; }
@@ -950,12 +972,8 @@ body { font-size: var(--type-body); }
   .flashcard-shell .flashcard-face-label { gap: 3px; font-size: 9px; }
   .face-label-main { gap: 5px; }
   .flashcard-shell .face-label-main .tag-pill { max-width: 95px; padding: 4px 6px; font-size: 9px; }
-  .flashcard-shell .detail-card-actions { gap: 0; }
-  .flashcard-shell .detail-card-actions .text-button { padding: 4px 3px; font-size: 9px; }
-  .flashcard-shell .detail-card-actions .close-modal { width: 20px; }
-  .flashcard-bottom-row { gap: 5px; }
-  .mastery-option { min-height: 25px; padding: 0 5px; font-size: 9px; }
-  .flashcard-shell .flashcard-bottom-row .flip-card-button { gap: 5px; padding: 6px 7px; font-size: 9px; }
+  .detail-card-actions { gap: 4px; }
+  .flashcard-shell .detail-card-actions .text-button { min-width: 44px; min-height: 44px; }
 }
 
 
@@ -979,29 +997,6 @@ body { font-size: var(--type-body); }
   .detail-modal .detail-connections { width: min(100%, 480px, 67.5vh); padding: 11px; }
 }
 
-
-.related-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 29px;
-  padding: 0 8px;
-  border: 1px solid #e3e7dc;
-  border-radius: 6px;
-  background: #f7f8f3;
-  color: #66795f;
-  font-size: 10px;
-  white-space: nowrap;
-  transition: background .15s, border-color .15s;
-}
-.related-toggle:hover,
-.related-toggle:focus-visible { border-color: #cbd7c4; background: #edf2e9; color: #456344; }
-.related-toggle-count { color: #9a9e91; font: 10px var(--mono); }
-.flashcard-shell .flashcard-bottom-row .related-toggle { flex: 0 0 auto; }
-@media (max-width: 640px) {
-  .related-toggle { min-height: 27px; gap: 3px; padding: 0 6px; font-size: 9px; }
-  .related-toggle-count { font-size: 9px; }
-}
 
 /* Keep the flashcard as the only outer frame in its detail overlay. */
 .detail-modal {
@@ -1029,42 +1024,11 @@ body { font-size: var(--type-body); }
 .flashcard-answer-content table { font-size: 16px; }
 .flashcard-shell .flashcard-face-label { font-size: 12px; }
 .flashcard-shell .face-label-main .tag-pill { font-size: 12px; }
-.flashcard-shell .detail-card-actions .text-button { font-size: 12px; }
-.mastery-option { font-size: 12px; }
-.related-toggle,
-.related-toggle-count { font-size: 12px; }
-.flashcard-shell .flashcard-bottom-row .flip-card-button { font-size: 12px; }
-.flashcard-shell .flashcard-bottom-row .flip-card-button span:last-child { font-size: 12px; }
 @media (max-width: 640px) {
   .flashcard-shell .flashcard-face-label { font-size: 12px; }
   .flashcard-shell .face-label-main .tag-pill { font-size: 12px; }
-  .flashcard-shell .detail-card-actions .text-button { font-size: 12px; }
-  .mastery-option { font-size: 12px; }
-  .related-toggle,
-  .related-toggle-count { font-size: 12px; }
-  .flashcard-shell .flashcard-bottom-row .flip-card-button,
-  .flashcard-shell .flashcard-bottom-row .flip-card-button span:last-child { font-size: 12px; }
-  .flashcard-bottom-row { flex-wrap: wrap; }
-  .flashcard-shell .flashcard-bottom-row .flip-card-button { margin-left: auto; }
 }
 
-/* Match the three card-footer controls and enlarge the close hit target. */
-.flashcard-shell .mastery-options,
-.flashcard-shell .flashcard-bottom-row .related-toggle,
-.flashcard-shell .flashcard-bottom-row .flip-card-button {
-  box-sizing: border-box;
-  height: 34px;
-  min-height: 34px;
-  align-self: center;
-}
-.flashcard-shell .mastery-options { padding: 2px; }
-.flashcard-shell .mastery-option {
-  box-sizing: border-box;
-  height: 28px;
-  min-height: 28px;
-  line-height: 1;
-}
-.flashcard-shell .flashcard-bottom-row .flip-card-button { padding-top: 0; padding-bottom: 0; }
 .flashcard-shell .detail-card-actions .close-modal {
   box-sizing: border-box;
   display: inline-grid;
@@ -1076,12 +1040,6 @@ body { font-size: var(--type-body); }
   line-height: 1;
 }
 @media (max-width: 640px) {
-  .flashcard-shell .mastery-options,
-  .flashcard-shell .flashcard-bottom-row .related-toggle,
-  .flashcard-shell .flashcard-bottom-row .flip-card-button {
-    height: 34px;
-    min-height: 34px;
-  }
   .flashcard-shell .detail-card-actions .close-modal {
     flex-basis: 32px;
     width: 32px;
@@ -1243,54 +1201,7 @@ body { font-size: var(--type-body); }
   }
   .flashcard-shell .flashcard-face-label { flex-wrap: nowrap; gap: 5px; }
   .flashcard-shell .face-label-main { flex: 1 1 auto; min-width: 0; }
-  .flashcard-shell .detail-card-actions {
-    flex: 0 0 auto;
-    width: auto;
-    justify-content: flex-end;
-    gap: 4px;
-  }
-  .flashcard-shell .detail-card-actions .text-button {
-    box-sizing: border-box;
-    min-width: 44px;
-    min-height: 44px;
-    padding: 0 10px;
-    border: 1px solid #e1e5dc;
-    border-radius: 7px;
-    background: #f8f9f5;
-    font-size: 12px;
-  }
-  .flashcard-shell .flashcard-bottom-row { margin-bottom: 20px; }
   .flashcard-shell .flashcard-front h2 { transform: translateY(-18px); }
   .card-more-button { flex-basis: 40px; width: 40px; height: 40px; }
 }
 #detail-flashcard { cursor: pointer; touch-action: pan-y; }
-.flashcard-shell .detail-card-actions .text-button {
-  border: 1px solid #e1e5dc;
-  border-radius: 7px;
-  background: #f8f9f5;
-}
-.flashcard-shell .mastery-option,
-.flashcard-shell .flashcard-bottom-row .related-toggle,
-.flashcard-shell .flashcard-bottom-row .related-toggle-count,
-.flashcard-shell .flashcard-bottom-row .flip-card-button,
-.flashcard-shell .flashcard-bottom-row .flip-card-button span,
-.flashcard-shell .detail-card-actions .text-button { font-size: 14px; }
-
-@media (max-width: 640px) {
-  .flashcard-shell .flashcard-bottom-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    align-items: center;
-    gap: 5px;
-  }
-  .flashcard-shell .flashcard-bottom-row > .mastery-options { justify-self: start; }
-  .flashcard-shell .flashcard-bottom-row > .related-toggle { justify-self: center; }
-  .flashcard-shell .flashcard-bottom-row > .flip-card-button { justify-self: end; margin-left: 0; }
-}
-
-@media (max-width: 380px) {
-  .flashcard-shell .flashcard-bottom-row { grid-template-columns: max-content minmax(0, 1fr); }
-  .flashcard-shell .flashcard-bottom-row > .mastery-options { grid-column: 1; grid-row: 1; }
-  .flashcard-shell .flashcard-bottom-row > .flip-card-button { grid-column: 2; grid-row: 1; }
-  .flashcard-shell .flashcard-bottom-row > .related-toggle { grid-column: 1 / -1; grid-row: 2; justify-self: center; }
-}

@@ -65,8 +65,9 @@
     if (isOpen) $('#sidebar-close').focus();
     else if (wasOpen && innerWidth <= 640) $('#mobile-menu').focus();
   }
-  let cards = loadCards();
-  let customTags = loadTags();
+  let tagSettings = loadTagSettings();
+  let cards = loadCards().map(card => applyCardTagMoves(card, tagSettings.moves));
+  let cardsRevision = 0;
   let expandedTags = new Set();
   let view = 'all';
   let selectedTag = '';
@@ -86,32 +87,90 @@
   let suppressCardClick = false;
   let roamHistory = [];
   let roamHistoryIndex = -1;
+  let tagDrag = null;
+  let suppressTagClick = false;
+  let tagToMove = '';
 
   function loadCards() {
     try {
       const raw = localStorage.getItem(storageKey(STORE_KEY));
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed.filter(card => card && card.id && typeof card.front === 'string' && typeof card.back === 'string').map(card => ({ ...card, tag: card.tag || '', mastery: masteryLabels[card.mastery] ? card.mastery : 'fuzzy', links: Array.isArray(card.links) ? card.links : [] }));
+        if (Array.isArray(parsed)) return parsed.filter(card => card && card.id && typeof card.front === 'string' && typeof card.back === 'string').map(card => ({ ...card, tag: typeof card.tag === 'string' ? card.tag : '', mastery: masteryLabels[card.mastery] ? card.mastery : 'fuzzy', links: Array.isArray(card.links) ? card.links : [] }));
       }
     } catch (error) { console.warn('Could not read local knowledge base', error); }
     return structuredClone(seedCards);
   }
-  function loadTags() {
+  function normalizeTagPath(tag) {
+    return tag.split('/').map(part => part.trim()).filter(Boolean).join('/');
+  }
+  function tagIsWithin(tag, branch) {
+    return tag === branch || tag.startsWith(`${branch}/`);
+  }
+  function parseTagSettings(value) {
+    if (!Array.isArray(value)) return { tags: new Map(), moves: [] };
+    const metadata = value.find(item => item && Array.isArray(item.moves));
+    const versions = new Map(Array.isArray(metadata?.versions) ? metadata.versions.filter(Array.isArray) : []);
+    const tags = value.filter(tag => typeof tag === 'string').map(normalizeTagPath).filter(Boolean);
+    const moves = (metadata?.moves || []).filter(move => move && typeof move.from === 'string' && move.from && typeof move.to === 'string' && move.to && !tagIsWithin(move.to, move.from) && Number.isFinite(move.at) && move.at > 0);
+    return mergeTagSettings({ tags: new Map(tags.map(tag => [tag, Number(versions.get(tag)) || 0])), moves });
+  }
+  function serializeTagSettings(settings) {
+    const entries = [...settings.tags];
+    const value = entries.map(([tag]) => tag);
+    const versions = entries.filter(([, at]) => at > 0);
+    if (settings.moves.length || versions.length) value.push({ moves: settings.moves, versions });
+    return value;
+  }
+  function applyTagMoves(tag, at, moves) {
+    let path = normalizeTagPath(tag);
+    let updatedAt = at;
+    for (const move of moves) {
+      if (move.at <= updatedAt || !tagIsWithin(path, move.from)) continue;
+      path = move.to + path.slice(move.from.length);
+      updatedAt = move.at;
+    }
+    return updatedAt === at ? { tag, at } : { tag: path, at: updatedAt };
+  }
+  function applyCardTagMoves(card, moves) {
+    if (typeof card.tag !== 'string') return { ...card, tag: '' };
+    const current = Number(card.tagUpdatedAt) || 0;
+    const { tag, at } = applyTagMoves(card.tag, current, moves);
+    return at === current ? card : { ...card, tag, tagUpdatedAt: at };
+  }
+  function tagMoveKey(move) { return JSON.stringify([move.at, move.from, move.to]); }
+  function mergeTagSettings(...settings) {
+    const movesByKey = new Map(settings.flatMap(item => item.moves.map(move => [tagMoveKey(move), move])));
+    const moves = [...movesByKey.values()].sort((a, b) => a.at - b.at || a.from.localeCompare(b.from, 'zh-Hans') || a.to.localeCompare(b.to, 'zh-Hans'));
+    const tags = new Map();
+    for (const [path, version] of settings.flatMap(item => [...item.tags])) {
+      const { tag, at } = applyTagMoves(path, version, moves);
+      tags.set(tag, Math.max(tags.get(tag) || 0, at));
+    }
+    return { tags: new Map([...tags].sort(([a], [b]) => a.localeCompare(b, 'zh-Hans'))), moves };
+  }
+  function nextTagVersion() {
+    let latest = tagSettings.moves.at(-1)?.at || 0;
+    for (const version of tagSettings.tags.values()) latest = Math.max(latest, version);
+    for (const card of cards) latest = Math.max(latest, Number(card.tagUpdatedAt) || 0);
+    return Math.max(Date.now(), latest + 1);
+  }
+  function loadTagSettings() {
     try {
-      const parsed = JSON.parse(localStorage.getItem(storageKey(TAG_STORE_KEY)) || '[]');
-      if (Array.isArray(parsed)) return [...new Set(parsed.filter(tag => typeof tag === 'string').map(tag => tag.trim()).filter(Boolean))];
+      return parseTagSettings(JSON.parse(localStorage.getItem(storageKey(TAG_STORE_KEY)) || '[]'));
     } catch (error) { console.warn('Could not read custom tags', error); }
-    return [];
+    return parseTagSettings([]);
   }
   function setStorageNote(message) { $('#storage-note').textContent = message; }
   function saveCards() {
     localStorage.setItem(storageKey(STORE_KEY), JSON.stringify(cards));
+    cardsRevision += 1;
     setStorageNote(currentUser ? '已保存到本机 · 正在同步云端' : '已保存到本机 · 登录后同步到云端');
     scheduleCloudSync();
   }
-  function saveTags() {
-    localStorage.setItem(storageKey(TAG_STORE_KEY), JSON.stringify(customTags));
+  function saveTagSettings(settings) {
+    localStorage.setItem(storageKey(TAG_STORE_KEY), JSON.stringify(serializeTagSettings(settings)));
+    tagSettings = settings;
     setStorageNote(currentUser ? '已保存到本机 · 正在同步云端' : '已保存到本机 · 登录后同步到云端');
     scheduleCloudSync();
   }
@@ -120,7 +179,8 @@
       try {
         const parsed = JSON.parse(event.newValue);
         if (!Array.isArray(parsed)) return;
-        cards = normalizeCardDataset(parsed).cards;
+        cards = normalizeCardDataset(parsed).cards.map(card => applyCardTagMoves(card, tagSettings.moves));
+        cardsRevision += 1;
         render();
         setStorageNote('已从其他标签页同步');
         scheduleCloudSync();
@@ -129,7 +189,10 @@
       try {
         const parsed = JSON.parse(event.newValue);
         if (!Array.isArray(parsed)) return;
-        customTags = [...new Set(parsed.filter(tag => typeof tag === 'string').map(tag => tag.trim()).filter(Boolean))];
+        const previousMoves = tagSettings.moves;
+        tagSettings = parseTagSettings(parsed);
+        cards = cards.map(card => applyCardTagMoves(card, tagSettings.moves));
+        refreshMovedTagView(previousMoves);
         render();
         setStorageNote('已从其他标签页同步');
         scheduleCloudSync();
@@ -144,7 +207,8 @@
     const normalizedCards = incoming.map(card => {
       const id = card.id && !ids.has(card.id) ? card.id : `card-${crypto.randomUUID()}`;
       ids.add(id);
-      return { id, front: card.front, back: card.back, tag: typeof card.tag === 'string' ? card.tag : '', mastery: masteryLabels[card.mastery] ? card.mastery : 'fuzzy', updatedAt: Number(card.updatedAt) || Date.now(), links: Array.isArray(card.links) ? card.links : [] };
+      const tagUpdatedAt = Number(card.tagUpdatedAt);
+      return { id, front: card.front, back: card.back, tag: typeof card.tag === 'string' ? card.tag : '', ...(tagUpdatedAt > 0 ? { tagUpdatedAt } : {}), mastery: masteryLabels[card.mastery] ? card.mastery : 'fuzzy', updatedAt: Number(card.updatedAt) || Date.now(), links: Array.isArray(card.links) ? card.links : [] };
     });
     const validIds = new Set(normalizedCards.map(card => card.id));
     normalizedCards.forEach(card => { card.links = [...new Set(card.links.filter(id => validIds.has(id) && id !== card.id))]; });
@@ -183,7 +247,7 @@
     clearTimeout(cloudSyncTimer);
     cloudSyncTimer = setTimeout(() => syncCloud(), delay);
   }
-  async function syncCloud({ legacyCards = null, legacyTags = null, initialLogin = false } = {}) {
+  async function syncCloud({ legacyCards = null, legacyTagSettings = null, initialLogin = false } = {}) {
     if (!supabase || !currentUser) return;
     if (cloudSyncRunning) { cloudSyncQueued = true; return; }
     cloudSyncRunning = true;
@@ -192,26 +256,28 @@
     try {
       const [cardResult, settingsResult] = await Promise.all([
         supabase.from('cards').select('card_id,card,updated_at,deleted_at').eq('user_id', userId),
-        supabase.from('user_settings').select('custom_tags').eq('user_id', userId).maybeSingle()
+        supabase.from('user_settings').select('custom_tags,updated_at').eq('user_id', userId).maybeSingle()
       ]);
       if (cardResult.error) throw cardResult.error;
       if (settingsResult.error) throw settingsResult.error;
       if (currentUser?.id !== userId) return;
       const remoteRows = cardResult.data || [];
+      const syncedTagSettings = tagSettings;
+      const syncedCardsRevision = cardsRevision;
       let localCards = cards.slice();
-      let localTags = customTags.slice();
+      let localTagSettings = tagSettings;
       if (initialLogin && !remoteRows.length && Array.isArray(legacyCards) && legacyCards.length) {
         const importLocal = confirm(`这个账号的云端卡片库是空的。要把本机的 ${legacyCards.length} 张卡片导入云端吗？原有本机数据会保留。`);
         if (importLocal) {
           localCards = legacyCards;
-          localTags = Array.isArray(legacyTags) ? legacyTags : [];
+          localTagSettings = legacyTagSettings || parseTagSettings([]);
         } else {
           cloudSyncDeclined = true;
-          declinedLocalImport = { cards: legacyCards, tags: legacyTags || [] };
+          declinedLocalImport = { cards: legacyCards, tagSettings: legacyTagSettings };
           cards = [];
-          customTags = [];
+          tagSettings = parseTagSettings([]);
           localStorage.setItem(storageKey(STORE_KEY), JSON.stringify(cards));
-          localStorage.setItem(storageKey(TAG_STORE_KEY), JSON.stringify(customTags));
+          localStorage.setItem(storageKey(TAG_STORE_KEY), '[]');
           render();
           setAccountState('已登录 · 本机卡片未导入。可稍后点击“立即同步”重新选择。');
           return;
@@ -235,6 +301,27 @@
         const prior = merged.get(id);
         if (!prior || deletedAt > prior.timestamp) merged.set(id, { card: prior?.card || { id, front: '', back: '', tag: '', mastery: 'fuzzy', links: [] }, timestamp: deletedAt, deletedAt });
       }
+      const remoteSettings = settingsResult.data;
+      const mergedSettings = mergeTagSettings(localTagSettings, parseTagSettings(remoteSettings?.custom_tags));
+      const serializedSettings = serializeTagSettings(mergedSettings);
+      if (JSON.stringify(serializedSettings) !== JSON.stringify(remoteSettings?.custom_tags || [])) {
+        const updatedAt = Math.max(Date.now(), (Date.parse(remoteSettings?.updated_at) || 0) + 1);
+        const payload = { custom_tags: serializedSettings, updated_at: new Date(updatedAt).toISOString() };
+        // Retrying a concurrent settings change preserves both devices' tag moves.
+        const result = remoteSettings
+          ? await supabase.from('user_settings').update(payload).eq('user_id', userId).eq('updated_at', remoteSettings.updated_at).select('user_id').maybeSingle()
+          : await supabase.from('user_settings').insert({ ...payload, user_id: userId });
+        if ((!remoteSettings && result.error?.code === '23505') || (remoteSettings && !result.error && !result.data)) {
+          cloudSyncQueued = true;
+          return;
+        }
+        if (result.error) throw result.error;
+      }
+      if (currentUser?.id !== userId) return;
+      if (tagSettings !== syncedTagSettings || cardsRevision !== syncedCardsRevision) { cloudSyncQueued = true; return; }
+      for (const item of merged.values()) {
+        if (!item.deletedAt) item.card = applyCardTagMoves(item.card, mergedSettings.moves);
+      }
       const finalRows = [...merged.entries()].map(([id, item]) => ({
         user_id: userId,
         card_id: id,
@@ -246,17 +333,15 @@
         const { error } = await supabase.from('cards').upsert(finalRows, { onConflict: 'user_id,card_id' });
         if (error) throw error;
       }
-      const cloudTags = Array.isArray(settingsResult.data?.custom_tags) ? settingsResult.data.custom_tags : [];
-      const mergedTags = [...new Set([...localTags, ...cloudTags].filter(tag => typeof tag === 'string' && tag.trim()).map(tag => tag.trim()))];
-      const { error: settingsError } = await supabase.from('user_settings').upsert({ user_id: userId, custom_tags: mergedTags, updated_at: new Date().toISOString() }, { onConflict: 'user_id' });
-      if (settingsError) throw settingsError;
       if (currentUser?.id !== userId) return;
+      if (tagSettings !== syncedTagSettings || cardsRevision !== syncedCardsRevision) { cloudSyncQueued = true; return; }
       cards = [...merged.values()].filter(item => !item.deletedAt).map(item => item.card);
-      customTags = mergedTags;
+      tagSettings = mergedSettings;
+      refreshMovedTagView(syncedTagSettings.moves);
       declinedLocalImport = null;
       writeTombstones([...merged.entries()].filter(([, item]) => item.deletedAt).map(([id, item]) => ({ id, deletedAt: item.deletedAt })));
+      localStorage.setItem(storageKey(TAG_STORE_KEY), JSON.stringify(serializedSettings));
       localStorage.setItem(storageKey(STORE_KEY), JSON.stringify(cards));
-      localStorage.setItem(storageKey(TAG_STORE_KEY), JSON.stringify(customTags));
       render();
       cloudSyncDeclined = false;
       setStorageNote('云端已同步 · 本机副本可离线使用');
@@ -284,8 +369,8 @@
         storageScope = '';
         cloudSyncDeclined = false;
         declinedLocalImport = null;
-        cards = loadCards();
-        customTags = loadTags();
+        tagSettings = loadTagSettings();
+        cards = loadCards().map(card => applyCardTagMoves(card, tagSettings.moves));
         render();
       }
       updateAccountUi();
@@ -294,22 +379,22 @@
     }
     if (currentUser?.id === user.id) { currentUser = user; updateAccountUi(); return; }
     const guestCards = cards.slice();
-    const guestTags = customTags.slice();
+    const guestTagSettings = tagSettings;
     currentUser = user;
     storageScope = user.id;
     cloudSyncDeclined = false;
     declinedLocalImport = null;
-    const hasAccountCopy = localStorage.getItem(storageKey(STORE_KEY)) !== null;
+    const hasAccountCopy = localStorage.getItem(storageKey(STORE_KEY)) !== null || localStorage.getItem(storageKey(TAG_STORE_KEY)) !== null;
     if (hasAccountCopy) {
-      cards = loadCards();
-      customTags = loadTags();
+      tagSettings = loadTagSettings();
+      cards = localStorage.getItem(storageKey(STORE_KEY)) === null ? [] : loadCards().map(card => applyCardTagMoves(card, tagSettings.moves));
     } else {
       cards = [];
-      customTags = [];
+      tagSettings = parseTagSettings([]);
     }
     render();
     updateAccountUi();
-    await syncCloud({ legacyCards: hasAccountCopy ? null : guestCards, legacyTags: hasAccountCopy ? null : guestTags, initialLogin: !hasAccountCopy });
+    await syncCloud({ legacyCards: hasAccountCopy ? null : guestCards, legacyTagSettings: hasAccountCopy ? null : guestTagSettings, initialLogin: !hasAccountCopy });
   }
   async function initializeCloudAuth() {
     updateAccountUi();
@@ -346,7 +431,7 @@
     cloudSyncDeclined = false;
     if (declinedLocalImport) {
       const pending = declinedLocalImport;
-      syncCloud({ legacyCards: pending.cards, legacyTags: pending.tags, initialLogin: true });
+      syncCloud({ legacyCards: pending.cards, legacyTagSettings: pending.tagSettings, initialLogin: true });
     } else syncCloud();
   });
   $('#sign-out-button').addEventListener('click', async () => {
@@ -358,8 +443,8 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleCloudSync(150); });
   function tags() {
     const all = new Set();
-    [...customTags, ...cards.map(card => card.tag.trim()).filter(Boolean)].forEach(tag => {
-      const parts = tag.split('/').map(part => part.trim()).filter(Boolean);
+    [...tagSettings.tags.keys(), ...cards.map(card => normalizeTagPath(card.tag)).filter(Boolean)].forEach(tag => {
+      const parts = tag.split('/');
       for (let index = 1; index <= parts.length; index += 1) all.add(parts.slice(0, index).join('/'));
     });
     return [...all].sort((a, b) => a.localeCompare(b, 'zh-Hans'));
@@ -386,7 +471,7 @@
       if (view === 'tagged' && !card.tag.trim()) return false;
       if (view === 'unlinked' && hasAnyConnection(card)) return false;
       if (view === 'linked' && !hasAnyConnection(card)) return false;
-      if (selectedTag && card.tag !== selectedTag && !card.tag.startsWith(`${selectedTag}/`)) return false;
+      if (selectedTag && !tagIsWithin(normalizeTagPath(card.tag), selectedTag)) return false;
       if (selectedMastery !== 'all' && card.mastery !== selectedMastery) return false;
       if (query && !`${card.front}\n${card.back}\n${card.tag}`.toLocaleLowerCase().includes(query)) return false;
       return true;
@@ -472,13 +557,24 @@
       if (!children.has(parent)) children.set(parent, []);
       children.get(parent).push(tag);
     });
-    const countFor = tag => cards.filter(card => card.tag === tag || card.tag.startsWith(`${tag}/`)).length;
+    const cardTags = cards.map(card => normalizeTagPath(card.tag));
+    const countFor = tag => cardTags.filter(path => tagIsWithin(path, tag)).length;
     const renderBranch = (tag, depth = 0) => {
       const nested = (children.get(tag) || []).filter(child => known.has(child));
       const expanded = expandedTags.has(tag);
       const segments = tag.split('/');
       const label = segments[segments.length - 1];
-      return `<div class="tag-node" style="--tag-depth:${depth}"><div class="tag-row-line">${nested.length ? `<button class="tag-expand" data-expand-tag="${escapeHtml(tag)}" aria-label="${expanded ? '折叠' : '展开'}${escapeHtml(label)}" aria-expanded="${expanded}">${expanded ? '⌄' : '›'}</button>` : '<span class="tag-expand-placeholder"></span>'}<button class="tag-row ${selectedTag === tag ? 'selected' : ''}" data-tag="${escapeHtml(tag)}"><span class="tag-color"></span><span class="tag-label" title="${escapeHtml(tag)}">${escapeHtml(label)}</span><span class="tag-size">${countFor(tag)}</span></button></div>${nested.length && expanded ? `<div class="tag-children">${nested.map(child => renderBranch(child, depth + 1)).join('')}</div>` : ''}</div>`;
+      const path = escapeHtml(tag);
+      const title = escapeHtml(label);
+      const toggle = nested.length ? `<button type="button" class="tag-expand" data-expand-tag="${path}" aria-label="${expanded ? '折叠' : '展开'}${title}" aria-expanded="${expanded}">${expanded ? '⌄' : '›'}</button>` : '<span class="tag-expand-placeholder"></span>';
+      return `<div class="tag-node" style="--tag-depth:${depth}">
+        <div class="tag-row-line" data-tag-path="${path}">
+          ${toggle}
+          <button type="button" class="tag-row ${selectedTag === tag ? 'selected' : ''}" data-tag="${path}"><span class="tag-color"></span><span class="tag-label" title="${path}">${title}</span><span class="tag-size">${countFor(tag)}</span></button>
+          <button type="button" class="tag-move-handle" data-move-tag aria-label="移动标签 ${path}" title="拖动或选择上级标签"><span aria-hidden="true">⠿</span></button>
+        </div>
+        ${nested.length && expanded ? `<div class="tag-children">${nested.map(child => renderBranch(child, depth + 1)).join('')}</div>` : ''}
+      </div>`;
     };
     host.innerHTML = list.length ? (children.get('') || []).map(tag => renderBranch(tag)).join('') : '<div class="no-relations" style="padding:4px 10px">还没有标签</div>';
     $$('[data-expand-tag]', host).forEach(button => button.addEventListener('click', () => {
@@ -488,6 +584,105 @@
     }));
     $$('.tag-row', host).forEach(button => button.addEventListener('click', () => { selectedTag = selectedTag === button.dataset.tag ? '' : button.dataset.tag; view = 'all'; syncNav(); render(); }));
   }
+  function tagMoveDestination(from, parent, known) {
+    if (!known.has(from) || (parent && !known.has(parent)) || tagIsWithin(parent, from)) return '';
+    const label = from.slice(from.lastIndexOf('/') + 1);
+    const destination = parent ? `${parent}/${label}` : label;
+    return known.has(destination) ? '' : destination;
+  }
+  function expandTagAncestors(path) {
+    const parts = path.split('/');
+    for (let index = 1; index < parts.length; index += 1) expandedTags.add(parts.slice(0, index).join('/'));
+  }
+  function refreshMovedTagView(previousMoves) {
+    const known = new Set(previousMoves.map(tagMoveKey));
+    const moves = tagSettings.moves.filter(move => !known.has(tagMoveKey(move)));
+    if (!moves.length) return;
+    expandedTags = new Set([...expandedTags].map(tag => applyTagMoves(tag, 0, moves).tag));
+    selectedTag = applyTagMoves(selectedTag, 0, moves).tag;
+    if (selectedTag && !tags().includes(selectedTag)) selectedTag = '';
+    for (const move of moves) expandTagAncestors(applyTagMoves(move.to, move.at, moves).tag);
+    const active = cards.find(card => card.id === activeCardId);
+    if (active && !$('#detail-modal').hidden) $('#detail-tag').textContent = active.tag || '未分类';
+  }
+  function moveTag(from, parent) {
+    const to = tagMoveDestination(from, parent, new Set(tags()));
+    if (!to) return '';
+    const move = { from, to, at: nextTagVersion() };
+    const previousMoves = tagSettings.moves;
+    const settings = mergeTagSettings(tagSettings, { tags: new Map(), moves: [move] });
+    saveTagSettings(settings);
+    cards = cards.map(card => applyCardTagMoves(card, [move]));
+    refreshMovedTagView(previousMoves);
+    render();
+    notify(`标签已移动到「${to}」`);
+    return to;
+  }
+  const tagList = $('#tag-list');
+  const tagRootDrop = $('#tag-root-drop');
+  const tagRowAt = event => document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-tag-path]');
+  function clearTagDrag() {
+    tagDrag?.source.classList.remove('tag-drag-source');
+    tagDrag?.target?.classList.remove('tag-drop-target');
+    tagRootDrop.hidden = true;
+    tagRootDrop.parentElement.classList.remove('show-tag-root-drop');
+    tagDrag = null;
+  }
+  window.addEventListener('pointerdown', () => { suppressTagClick = false; }, true);
+  window.addEventListener('click', event => {
+    if (!suppressTagClick || event.detail === 0) return;
+    suppressTagClick = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  tagList.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    const button = event.target.closest(event.pointerType === 'touch' ? '[data-move-tag]' : '[data-tag], [data-move-tag]');
+    if (!button) return;
+    const source = button.closest('[data-tag-path]');
+    clearTagDrag();
+    tagDrag = { source, x: event.clientX, y: event.clientY, id: event.pointerId, known: new Set(tags()), target: null, active: false };
+  });
+  window.addEventListener('pointermove', event => {
+    if (event.pointerId !== tagDrag?.id) return;
+    if (!tagDrag.source.isConnected) { clearTagDrag(); return; }
+    if (!tagDrag.active) {
+      if (Math.hypot(event.clientX - tagDrag.x, event.clientY - tagDrag.y) < 7) return;
+      tagDrag.active = true;
+      tagDrag.source.classList.add('tag-drag-source');
+      if (tagDrag.source.dataset.tagPath.includes('/')) {
+        tagRootDrop.hidden = false;
+        tagRootDrop.parentElement.classList.add('show-tag-root-drop');
+      }
+    }
+    const hovered = tagRowAt(event);
+    const target = hovered && tagMoveDestination(tagDrag.source.dataset.tagPath, hovered.dataset.tagPath, tagDrag.known) ? hovered : null;
+    if (target === tagDrag.target) return;
+    tagDrag.target?.classList.remove('tag-drop-target');
+    target?.classList.add('tag-drop-target');
+    tagDrag.target = target;
+  });
+  window.addEventListener('pointerup', event => {
+    if (event.pointerId !== tagDrag?.id) return;
+    const { active, source } = tagDrag;
+    const target = active ? tagRowAt(event) : null;
+    clearTagDrag();
+    if (!active) return;
+    suppressTagClick = true;
+    if (!source.isConnected || !target || target === source) return;
+    try {
+      if (!moveTag(source.dataset.tagPath, target.dataset.tagPath)) {
+        notify(target === tagRootDrop ? '顶层已有同名标签。' : '无法移动到这里，目标可能在当前标签下或已有同名标签。');
+      }
+    } catch (error) { notify('标签移动未保存，请检查本机存储空间后重试。'); }
+  });
+  window.addEventListener('pointercancel', event => {
+    if (event.pointerId === tagDrag?.id) clearTagDrag();
+  });
+  tagList.addEventListener('click', event => {
+    const handle = event.target.closest('[data-move-tag]');
+    if (handle) openTagMover(handle.closest('[data-tag-path]').dataset.tagPath);
+  });
   function renderTagOptions() { $('#known-tags').innerHTML = tags().map(tag => `<option value="${escapeHtml(tag)}"></option>`).join(''); }
   function updateHeading() {
     const title = selectedTag ? selectedTag : view === 'stats' ? '统计' : view === 'roam' ? '漫游' : view === 'untagged' ? '未分类' : view === 'tagged' ? '已分类' : view === 'unlinked' ? '无关联' : view === 'linked' ? '已连接' : view === 'recent' ? '最近编辑' : view === 'fuzzy' ? '还不熟悉' : searchQuery ? '搜索结果' : '所有卡片';
@@ -797,11 +992,17 @@
     });
   }
   const detailFlashcard = $('#detail-flashcard');
+  const flashcardFront = $('#flashcard-front-face');
+  const flashcardBack = $('#flashcard-back-face');
   function setFlashcardFace(face) {
     const showingFront = face === 'front';
-    $('#flashcard-front-face').hidden = !showingFront;
-    $('#flashcard-back-face').hidden = showingFront;
+    flashcardFront.hidden = !showingFront;
+    flashcardBack.hidden = showingFront;
     detailFlashcard.dataset.face = face;
+    (showingFront ? flashcardFront : flashcardBack).focus({ preventScroll: true });
+  }
+  function flipFlashcard() {
+    setFlashcardFace(flashcardFront.hidden ? 'front' : 'back');
   }
   function openDetail(id) {
     const card = cards.find(item => item.id === id);
@@ -818,10 +1019,9 @@
       answer.innerHTML = renderMarkdownAnswer(card.back);
       renderAnswerMath(answer);
     }).catch(error => console.info(error.message));
-    setFlashcardFace('front');
     renderConnections(card);
     openModal($('#detail-modal'));
-    $('#flip-card').focus({ preventScroll: true });
+    setFlashcardFace('front');
   }
   function getCardNavigationList() {
     if (view === 'roam') return roamHistory.map(id => cards.find(card => card.id === id)).filter(Boolean);
@@ -902,15 +1102,16 @@
   });
   detailFlashcard.addEventListener('click', event => {
     // A touch swipe can still be followed by a click on the card.
-    if (cardSwiped && event.detail > 0) return;
-    if (!event.target.closest('#flip-card, #flip-card-back')) {
-      if (event.target.closest(cardControlSelector)) return;
-      const selection = window.getSelection();
-      if (selection && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(detailFlashcard)) return;
-    }
-    const showingFront = detailFlashcard.dataset.face === 'front';
-    setFlashcardFace(showingFront ? 'back' : 'front');
-    $(showingFront ? '#flip-card-back' : '#flip-card').focus({ preventScroll: true });
+    if ((cardSwiped && event.detail > 0) || event.target.closest(cardControlSelector)) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(detailFlashcard)) return;
+    flipFlashcard();
+  });
+  detailFlashcard.addEventListener('keydown', event => {
+    if (event.target !== flashcardFront && event.target !== flashcardBack) return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    if (!event.repeat) flipFlashcard();
   });
   function openEditor(id = null) {
     editorCardId = id;
@@ -1074,13 +1275,19 @@
     event.preventDefault();
     const front = $('#front-input').value.trim();
     const back = $('#back-input').value.trim();
-    const tag = $('#tag-input').value.trim().replace(/^#/, '');
+    const tagInput = $('#tag-input').value;
+    let card = cards.find(item => item.id === editorCardId);
+    const tag = card && tagInput === JSON.parse(editorInitialState)?.tag ? card.tag : tagInput.trim().replace(/^#/, '');
     if (!front || !back) { $('#form-error').textContent = '请填写正面提示和反面解释。'; return; }
     if (tag.includes(',')) { $('#form-error').textContent = '第一版每张卡片只使用一个主题标签。'; return; }
     const now = Date.now();
-    let card = cards.find(item => item.id === editorCardId);
-    if (card) Object.assign(card, { front, back, tag, mastery: $('#mastery-input').value, updatedAt: now });
-    else { card = { id: `card-${crypto.randomUUID()}`, front, back, tag, mastery: $('#mastery-input').value, links: [], updatedAt: now }; cards.unshift(card); }
+    if (card) {
+      if (card.tag !== tag) card.tagUpdatedAt = nextTagVersion();
+      Object.assign(card, { front, back, tag, mastery: $('#mastery-input').value, updatedAt: now });
+    } else {
+      card = { id: `card-${crypto.randomUUID()}`, front, back, tag, tagUpdatedAt: nextTagVersion(), mastery: $('#mastery-input').value, links: [], updatedAt: now };
+      cards.unshift(card);
+    }
     updateCardLinks(card, [...selectedLinks]);
     saveCards();
     closeModal($('#editor-modal'));
@@ -1105,7 +1312,7 @@
     saveCards(); render(); notify('卡片已删除');
   }
   function exportData() {
-    const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), cards, tags: customTags }, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), cards, tags: [...tagSettings.tags.keys()] }, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a'); link.href = url; link.download = 'cards.json'; link.click(); URL.revokeObjectURL(url);
     setStorageNote('已导出 cards.json · 可作为本机备份');
@@ -1116,9 +1323,11 @@
       const dataset = normalizeCardDataset(JSON.parse(await file.text()));
       const incomingIds = new Set(dataset.cards.map(card => card.id));
       cards.filter(card => !incomingIds.has(card.id)).forEach(card => markCardDeleted(card.id));
-      cards = dataset.cards;
-      customTags = dataset.tags;
-      saveCards(); saveTags(); render(); notify(`已导入 ${cards.length} 张卡片`);
+      const version = nextTagVersion();
+      cards = dataset.cards.map(card => ({ ...card, tagUpdatedAt: version }));
+      const importedTags = new Map(dataset.tags.map(tag => [normalizeTagPath(tag), version]).filter(([tag]) => tag));
+      saveTagSettings({ ...tagSettings, tags: importedTags });
+      saveCards(); render(); notify(`已导入 ${cards.length} 张卡片`);
       setStorageNote(currentUser ? '已导入本机 · 正在同步云端' : '已导入本机 · 登录后同步到云端');
     } catch (error) { notify('无法导入：请选一个知点 JSON 备份文件'); }
     $('#import-file').value = '';
@@ -1188,9 +1397,8 @@
     if (parts.some(part => part.includes(','))) { $('#tag-form-error').textContent = '标签名称不能包含逗号。'; return; }
     const tag = parts.join('/');
     if (tags().includes(tag)) { $('#tag-form-error').textContent = '这个标签已经存在。'; return; }
-    customTags.push(tag);
-    for (let index = 1; index < parts.length; index += 1) expandedTags.add(parts.slice(0, index).join('/'));
-    saveTags();
+    saveTagSettings({ ...tagSettings, tags: new Map(tagSettings.tags).set(tag, nextTagVersion()) });
+    expandTagAncestors(tag);
     closeModal($('#tag-modal'));
     render();
     notify(`标签路径「${tag}」已创建`);
@@ -1198,6 +1406,33 @@
   $('#manage-tags').addEventListener('click', openTagCreator);
   $('#add-tag').addEventListener('click', openTagCreator);
   $('#tag-form').addEventListener('submit', saveTag);
+  function openTagMover(tag) {
+    tagToMove = tag;
+    const known = new Set(tags());
+    const parents = ['', ...known].filter(parent => tagMoveDestination(tag, parent, known));
+    const select = $('#tag-parent-input');
+    select.replaceChildren(new Option('请选择上级标签', '', true, true));
+    select.options[0].disabled = true;
+    for (const parent of parents) select.add(new Option(parent || '顶层标签', parent || '/'));
+    $('#tag-move-path').textContent = tag;
+    $('#tag-move-error').textContent = parents.length ? '' : '当前没有可移动到的上级标签。';
+    $('#tag-move-submit').disabled = !parents.length;
+    openModal($('#tag-move-modal'));
+    select.focus({ preventScroll: true });
+  }
+  $('#tag-move-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const parent = $('#tag-parent-input').value;
+    const error = $('#tag-move-error');
+    if (!parent) { error.textContent = '请选择上级标签。'; return; }
+    try {
+      const path = moveTag(tagToMove, parent === '/' ? '' : parent);
+      if (!path) { error.textContent = '这个位置已不可用，请重新打开移动窗口。'; return; }
+      closeModal($('#tag-move-modal'));
+      const row = $$('[data-tag-path]', tagList).find(element => element.dataset.tagPath === path);
+      row?.querySelector('[data-move-tag]')?.focus({ preventScroll: true });
+    } catch (saveError) { error.textContent = '标签移动未保存，请检查本机存储空间后重试。'; }
+  });
   $('#export-data').addEventListener('click', exportData);
   $('#import-data').addEventListener('click', () => $('#import-file').click());
   $('#import-file').addEventListener('change', event => { if (event.target.files?.[0]) importData(event.target.files[0]); });
@@ -1205,6 +1440,12 @@
   $('#sidebar-close').addEventListener('click', () => setSidebarOpen(false));
   $('#sidebar-scrim').addEventListener('click', () => setSidebarOpen(false));
   document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && tagDrag?.active) {
+      clearTagDrag();
+      suppressTagClick = true;
+      event.preventDefault();
+      return;
+    }
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !$('#editor-modal').hidden && event.target === $('#back-input')) {
       const key = event.key.toLowerCase();
       const shortcuts = {
